@@ -13,8 +13,8 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { promisify } from "node:util";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { parseArgs, promisify } from "node:util";
 import { env, RawImage } from "@huggingface/transformers";
 import { z } from "zod";
 import {
@@ -36,12 +36,13 @@ import {
   MAX_EMBEDDING_AUDIO_SAMPLES,
   MAX_EMBEDDING_VIDEO_DURATION_SECONDS,
 } from "../src/shared/media-embedding-preparation.ts";
+import { buildEmbeddingReport } from "./colab-embedding-report.mjs";
 
 const execute = promisify(execFile);
 const MODEL = mediaEmbeddingVersion();
 const DEVICE = process.env.POND_COLAB_DEVICE ?? "cpu";
 const FFMPEG = process.env.POND_COLAB_FFMPEG ?? "ffmpeg";
-const MIN_COSINE = 0.999;
+const DEFAULT_MIN_COSINE = 0.999;
 const REFERENCE_COUNT = 20;
 const mediaTypes = ["image", "video", "audio"];
 
@@ -203,32 +204,72 @@ async function embed(root, item) {
   );
 }
 
-function cosine(left, right) {
-  const a = normalizedEmbeddingVector(left);
-  const b = normalizedEmbeddingVector(right);
-  return a.reduce((sum, value, index) => sum + value * b[index], 0);
+function formatCosine(value) {
+  return value === null ? "—" : value.toFixed(8);
 }
 
-async function verify(root, references) {
+async function verify(root, references, minCosine, outputDirectory) {
   uniqueIds(references);
-  const acceptedTypes = new Set();
-  const scores = [];
+  const started = performance.now();
+  const measurements = [];
   for (const item of references) {
-    const score = cosine(await embed(root, item), item.vector);
-    process.stdout.write(`${item.id} ${item.mediaType} ${score.toFixed(8)}\n`);
-    scores.push({ id: item.id, score });
-    acceptedTypes.add(item.mediaType);
-  }
-  const failed = scores.filter(({ score }) => !(score >= MIN_COSINE));
-  if (failed.length) {
-    throw new Error(
-      `Gabarito abaixo de ${MIN_COSINE}: ${failed.map(({ id }) => id).join(", ")}`,
+    const start = performance.now();
+    try {
+      measurements.push({
+        vector: await embed(root, item),
+        seconds: (performance.now() - start) / 1000,
+      });
+    } catch (error) {
+      measurements.push({
+        error: error instanceof Error ? error.message : String(error),
+        seconds: (performance.now() - start) / 1000,
+      });
+    }
+    process.stdout.write(
+      `Referência ${measurements.length}/${references.length}: ${item.id} (${item.mediaType})\n`,
     );
   }
-  process.stdout.write(
-    `Gabarito aprovado (${scores.length}). Menor cosseno: ${Math.min(...scores.map(({ score }) => score)).toFixed(8)}.\n`,
+  const report = {
+    model: MODEL,
+    device: DEVICE,
+    seconds: (performance.now() - started) / 1000,
+    ...buildEmbeddingReport(references, measurements, minCosine),
+  };
+  const reportPath = join(
+    await prepareOutput(root, outputDirectory),
+    "verify-report.json",
   );
-  return acceptedTypes;
+  await checkOutputFile(reportPath);
+  await writeFile(reportPath, JSON.stringify(report, null, 2) + "\n", {
+    flush: true,
+  });
+  process.stdout.write(
+    "ID | Tipo | Cosseno próprio | Vizinho mais próximo | Cosseno do vizinho | É o próprio | Folga | s\n",
+  );
+  for (const row of report.rows) {
+    process.stdout.write(
+      [
+        row.id,
+        row.mediaType,
+        formatCosine(row.selfCosine),
+        row.nearestId ?? "—",
+        formatCosine(row.nearestCosine),
+        row.nearestIsSelf === null ? "—" : row.nearestIsSelf ? "sim" : "não",
+        formatCosine(row.margin),
+        row.seconds.toFixed(2),
+      ].join(" | ") + "\n",
+    );
+    if (row.error) process.stdout.write(`Erro em ${row.id}: ${row.error}\n`);
+  }
+  process.stdout.write(`Relatório: ${reportPath}\n`);
+  if (!report.passed) {
+    const failed = report.rows.filter((row) => !row.passed);
+    throw new Error(
+      `Gabarito reprovado em ${failed.length}/${references.length} referências. Cosseno mínimo: ${minCosine}. Cada referência deve ser seu próprio vizinho mais próximo, sem empate.`,
+    );
+  }
+  process.stdout.write(`Gabarito aprovado (${references.length}).\n`);
+  return new Set(references.map(({ mediaType }) => mediaType));
 }
 
 async function readOptional(path) {
@@ -288,11 +329,23 @@ async function loadProgress(path, items) {
   return completed;
 }
 
-async function generate(root, refsText, references, workFile, outputDirectory) {
+async function generate(
+  root,
+  refsText,
+  references,
+  workFile,
+  outputDirectory,
+  minCosine,
+) {
   const workText = await readFile(workFile, "utf8");
   const work = Work.parse(parseJson(workText));
   uniqueIds(work.items);
-  const acceptedTypes = await verify(root, references);
+  const acceptedTypes = await verify(
+    root,
+    references,
+    minCosine,
+    outputDirectory,
+  );
   const { stdout: ffmpegVersion } = await execute(FFMPEG, ["-version"]);
   const output = await prepareOutput(root, outputDirectory);
   const checkpoint = join(output, "job.json");
@@ -365,21 +418,42 @@ async function generate(root, refsText, references, workFile, outputDirectory) {
 }
 
 async function main() {
-  const [mode, library, refsFile, workFile, outputDirectory] =
-    process.argv.slice(2);
-  if (mode === "--version") {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: {
+      version: { type: "boolean" },
+      "min-cosine": { type: "string" },
+      "report-dir": { type: "string" },
+    },
+  });
+  const [mode, library, refsFile, workFile, outputDirectory] = positionals;
+  if (values.version) {
     process.stdout.write(`${MODEL}\n`);
     return;
+  }
+  const rawThreshold = values["min-cosine"];
+  const minCosine =
+    rawThreshold === undefined ? DEFAULT_MIN_COSINE : Number(rawThreshold);
+  if (
+    (rawThreshold !== undefined && rawThreshold.trim() === "") ||
+    !Number.isFinite(minCosine) ||
+    minCosine < -1 ||
+    minCosine > 1
+  ) {
+    throw new Error("--min-cosine precisa ser um número entre -1 e 1.");
   }
   if (
     !["cpu", "cuda"].includes(DEVICE) ||
     !library ||
     !refsFile ||
-    (mode !== "verify" &&
-      (mode !== "generate" || !workFile || !outputDirectory))
+    (mode === "verify"
+      ? positionals.length !== 3
+      : mode !== "generate" ||
+        positionals.length !== 5 ||
+        values["report-dir"] !== undefined)
   ) {
     throw new Error(
-      "Use verify <library> <references.json> or generate <library> <references.json> <work.json> <output-folder>.",
+      "Use verify <library> <references.json> [--report-dir <folder>] or generate <library> <references.json> <work.json> <output-folder>. Both accept --min-cosine <number>.",
     );
   }
   if (process.env.POND_COLAB_CACHE) env.cacheDir = process.env.POND_COLAB_CACHE;
@@ -387,9 +461,21 @@ async function main() {
   const refsText = await readFile(refsFile, "utf8");
   const references = References.parse(parseJson(refsText)).items;
   if (mode === "verify") {
-    await verify(root, references);
+    await verify(
+      root,
+      references,
+      minCosine,
+      values["report-dir"] ?? dirname(resolve(refsFile)),
+    );
   } else {
-    await generate(root, refsText, references, workFile, outputDirectory);
+    await generate(
+      root,
+      refsText,
+      references,
+      workFile,
+      outputDirectory,
+      minCosine,
+    );
   }
 }
 
