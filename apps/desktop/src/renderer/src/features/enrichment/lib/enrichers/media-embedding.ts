@@ -1,22 +1,22 @@
 import type { RawImage } from "@huggingface/transformers";
 import {
+  combinedMediaVector,
   mediaEmbeddingVersion,
-  normalizedEmbeddingVector,
+  normalizedMediaVector,
 } from "@shared/embeddings";
-import { setMediaEmbedding } from "@/features/enrichment/state/media-embedding-store";
 import {
-  buildPondUrl,
-  deriveTypeKind,
-  pickPrimaryFile,
-  pickPrimaryUnit,
-} from "@/features/saves/media";
+  mediaEmbeddingKind,
+  mediaEmbeddingSource,
+} from "@shared/media-selection";
+import { setMediaEmbedding } from "@/features/enrichment/state/media-embedding-store";
+import { buildPondUrl, mediaSelectionOptions } from "@/features/saves/media";
 import type { Save } from "@/features/saves/types";
 import {
   mediaAudioEmbedding,
   mediaImageEmbedding,
   mediaVideoEmbedding,
 } from "../clip";
-import { loadImage, representativeImageUrl } from "../image";
+import { loadImage } from "../image";
 import { MAX_EMBEDDING_AUDIO_SAMPLES } from "../inference-client";
 import type { VideoEmbeddingFrame } from "../inference-client";
 import type { Enricher } from "../types";
@@ -61,47 +61,6 @@ export interface MediaEmbeddingDependencies {
     duration: number,
   ): Promise<Float32Array>;
   persist(id: string, vector: Float32Array, model: string): Promise<void>;
-}
-
-type EmbeddableMedia = "image" | "audio" | "video";
-
-function mediaKind(save: Save): EmbeddableMedia | null {
-  if (
-    save.mediaType === "image" ||
-    save.mediaType === "audio" ||
-    save.mediaType === "video"
-  ) {
-    return save.mediaType;
-  }
-  const derived = deriveTypeKind(pickPrimaryFile(save), save);
-  return derived === "image" || derived === "audio" || derived === "video"
-    ? derived
-    : null;
-}
-
-function mediaUrl(save: Save, kind: EmbeddableMedia): string | null {
-  if (kind === "image") return representativeImageUrl(save);
-  if (kind === "video") {
-    const unit = pickPrimaryUnit(save);
-    if (unit?.isVideo) return unit.url;
-  }
-  const file = pickPrimaryFile(save);
-  return file ? buildPondUrl(save.id, file) : null;
-}
-
-function normalize(vector: Float32Array): Float32Array {
-  return Float32Array.from(normalizedEmbeddingVector(vector));
-}
-
-function normalizedMean(left: Float32Array, right: Float32Array): Float32Array {
-  if (left.length !== right.length) {
-    throw new Error("media embeddings must have matching dimensions");
-  }
-  const mean = Float32Array.from(
-    left,
-    (value, index) => value + (right[index] ?? 0),
-  );
-  return normalize(mean);
 }
 
 async function rawImage(
@@ -168,7 +127,7 @@ async function embedVideoFrames(
     MEDIA_EMBEDDING_VIDEO_OPTIONS,
   );
   if (!sampled) return null;
-  return normalize(
+  return normalizedMediaVector(
     await dependencies.embedVideoFrames(sampled.frames, sampled.duration),
   );
 }
@@ -183,16 +142,16 @@ export function createMediaEmbeddingEnricher(
       if (save.status !== "complete" || save.deletedAt !== null) {
         return false;
       }
-      if (!mediaKind(save)) {
+      if (!mediaEmbeddingKind(save, mediaSelectionOptions())) {
         return false;
       }
       return save.clipModel !== mediaEmbeddingVersion();
     },
     async run(save: Save) {
-      const kind = mediaKind(save);
-      if (!kind) return null;
-      const url = mediaUrl(save, kind);
-      if (!url) return null;
+      const source = mediaEmbeddingSource(save, mediaSelectionOptions());
+      if (!source) return null;
+      const { kind, file } = source;
+      const url = buildPondUrl(save.id, file);
 
       let vector: Float32Array;
       if (kind === "image") {
@@ -218,14 +177,14 @@ export function createMediaEmbeddingEnricher(
           /** Video containers without a decodable audio track remain searchable by frames. */
         }
         vector = audio
-          ? normalizedMean(
+          ? combinedMediaVector(
               frameVector,
-              normalize(await dependencies.embedAudio(audio)),
+              normalizedMediaVector(await dependencies.embedAudio(audio)),
             )
           : frameVector;
       }
 
-      const normalized = normalize(vector);
+      const normalized = normalizedMediaVector(vector);
       const model = mediaEmbeddingVersion();
       await dependencies.persist(save.id, normalized, model);
       return { optimistic: { clipModel: model } };

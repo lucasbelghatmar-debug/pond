@@ -201,3 +201,9 @@ function extensionOf(filename: string): string {
   if (dot <= 0) return ".bin";
   return name.slice(dot).toLowerCase();
 }
+export const ARCHIVE_KIND = "archive";
+export const ARCHIVE_MANIFEST_KIND = "archive_manifest";
+
+export function isArchiveFile(file: { kind: string }): boolean {
+  return file.kind === ARCHIVE_KIND || file.kind === ARCHIVE_MANIFEST_KIND;
+}

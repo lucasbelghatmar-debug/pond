@@ -1,9 +1,9 @@
+import { ARCHIVE_KIND, ARCHIVE_MANIFEST_KIND } from "@shared/save-file-names";
 import { z } from "zod";
 import { buildPondUrl, pondFileUrl } from "@/features/saves/lib/media/url";
 import type { Save, SaveFile } from "@/features/saves/types";
 
-const ARCHIVE_KIND = "archive";
-const ARCHIVE_MANIFEST_KIND = "archive_manifest";
+export { isArchiveFile } from "@shared/save-file-names";
 
 type ArchiveScope = "page" | "site";
 
@@ -27,10 +27,6 @@ const ManifestSchema = z.object({
   scope: z.literal("page").nullish().catch(null),
   pages: z.array(z.object({ url: z.string(), title: z.string().catch("") })),
 });
-
-export function isArchiveFile(file: SaveFile): boolean {
-  return file.kind === ARCHIVE_KIND || file.kind === ARCHIVE_MANIFEST_KIND;
-}
 
 function archiveManifestFile(save: Save): SaveFile | null {
   return (

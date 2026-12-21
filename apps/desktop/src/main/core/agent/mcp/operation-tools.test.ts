@@ -23,6 +23,12 @@ const CATALOG = [
     inputSchema: { type: "object" },
   },
   {
+    name: "saves.mediaEmbeddingWork",
+    description: "Read media embedding work.",
+    access: "read",
+    inputSchema: { type: "object" },
+  },
+  {
     name: "tags.delete",
     description: "Delete a tag.",
     access: "review",
@@ -190,6 +196,21 @@ describe("operation tools", () => {
     });
     expect(body).toEqual({ outcome: "read", result: ["a"] });
     expect(pond.previews).toEqual([]);
+  });
+
+  it("returns every coordinate of a bounded media embedding reference page", async () => {
+    const pond = new FakePond();
+    const vector = Array.from({ length: 768 }, (_, index) => (index + 1) / 768);
+    const items = Array.from({ length: 20 }, (_, index) => ({
+      id: String(index),
+      vector,
+    }));
+    pond.result = { model: "model", items, nextCursor: null };
+    const { body } = await callTool(pond, "run_read_operation", {
+      operation: "saves.mediaEmbeddingWork",
+      arguments: { referenceIds: items.map(({ id }) => id) },
+    });
+    expect(body).toEqual({ outcome: "read", result: pond.result });
   });
 
   it("sends edits from the read tool to run_operation", async () => {

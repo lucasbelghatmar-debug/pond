@@ -5,6 +5,7 @@ export {
   buildOriginalMediaUnits,
   cardThumbnailUrl,
   deriveTypeKind,
+  mediaSelectionOptions,
   type MediaUnit,
   pickCardUnit,
   pickPrimaryFile,

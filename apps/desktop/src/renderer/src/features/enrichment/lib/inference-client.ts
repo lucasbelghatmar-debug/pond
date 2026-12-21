@@ -1,4 +1,9 @@
 import type { RawImage } from "@huggingface/transformers";
+import {
+  MAX_EMBEDDING_AUDIO_SAMPLES,
+  MAX_EMBEDDING_VIDEO_DURATION_SECONDS,
+  MAX_EMBEDDING_VIDEO_FRAMES,
+} from "@shared/media-embedding-preparation";
 import log from "electron-log/renderer";
 import { z } from "zod";
 import type { FlorenceTask } from "./inference-core";
@@ -32,12 +37,11 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown
   : never;
 type RequestBody = DistributiveOmit<InferenceRequest, "id">;
 
-const EMBEDDING_AUDIO_SAMPLE_RATE = 16_000;
-const MAX_EMBEDDING_AUDIO_SECONDS = 30;
-export const MAX_EMBEDDING_AUDIO_SAMPLES =
-  EMBEDDING_AUDIO_SAMPLE_RATE * MAX_EMBEDDING_AUDIO_SECONDS;
-export const MAX_EMBEDDING_VIDEO_FRAMES = 32;
-export const MAX_EMBEDDING_VIDEO_DURATION_SECONDS = 32;
+export {
+  MAX_EMBEDDING_AUDIO_SAMPLES,
+  MAX_EMBEDDING_VIDEO_DURATION_SECONDS,
+  MAX_EMBEDDING_VIDEO_FRAMES,
+} from "@shared/media-embedding-preparation";
 
 export interface VideoEmbeddingFrame {
   image: RawImage;

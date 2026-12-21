@@ -252,6 +252,8 @@ export const queryOperationAccess = {
   "saves.batchEditExtension": "review",
   "saves.bulkEdit": "bulkEdit",
   "saves.setDerived": "derivedItems",
+  "saves.setMediaEmbeddings": "derivedItems",
+  "saves.mediaEmbeddingWork": "libraryRead",
   "saves.classifyLabels": "hidden",
   "saves.classifyUrl": "read",
   "saves.clipEmbeddings": "hidden",

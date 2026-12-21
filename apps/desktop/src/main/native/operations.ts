@@ -4,7 +4,6 @@ import type { ApiOperationRequest } from "@pond/schema/api";
 import { z } from "zod";
 import {
   ReversibleBulkEditSchema,
-  SetDerivedSchema,
   TagNameSchema,
   TagSelectionSchema,
 } from "../../shared/bulk-contracts";
@@ -90,7 +89,8 @@ export function nativeOperations(
     const effect = entry.libraryEffect;
     const args = request.arguments;
     if (effect === "derivedItems") {
-      return { count: SetDerivedSchema.parse(args).items.length, scope: "mcp" };
+      const { items } = z.object({ items: z.array(z.unknown()) }).parse(args);
+      return { count: items.length, scope: "mcp" };
     }
     if (effect === "links" && Array.isArray(args.urls))
       return { count: args.urls.length, scope: "mcp" };

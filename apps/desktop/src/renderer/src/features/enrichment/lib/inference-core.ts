@@ -192,7 +192,7 @@ interface EmbeddingBundle extends LoadedEmbeddingProfile {
 async function loadEmbeddingBundle(
   profile: EmbeddingProfile,
 ): Promise<EmbeddingBundle> {
-  return withDevice("embedding-gemma", async (device) => {
+  async function build(device: "webgpu" | "wasm" | "cpu" | "cuda") {
     const options = { revision: EMBEDDING_MODEL.revision };
     const config = await AutoConfig.from_pretrained(
       EMBEDDING_MODEL.id,
@@ -224,7 +224,18 @@ async function loadEmbeddingBundle(
       await model.dispose();
       throw error;
     }
-  });
+  }
+  /** The offline Colab runner uses ONNX Runtime Node with the same q4 model. */
+  if (
+    typeof process !== "undefined" &&
+    process.release?.name === "node" &&
+    !process.versions.electron
+  ) {
+    env.allowLocalModels = false;
+    const device = process.env.POND_COLAB_DEVICE === "cuda" ? "cuda" : "cpu";
+    return build(device);
+  }
+  return withDevice("embedding-gemma", build);
 }
 
 const embeddingProfiles = createEmbeddingProfileCache(loadEmbeddingBundle);

@@ -11,10 +11,14 @@ import {
   mediaEmbeddingVersion,
   textEmbeddingVersion,
 } from "../../shared/embeddings";
+import type { MediaEmbeddingWork } from "../../shared/media-embedding-contracts";
 import { closeDb, getDb } from "../db";
+import { bulkQueries } from "../ipc/queries/bulk";
 import { invalidatePaths, resolvePaths } from "../paths";
 import { embeddingInputFingerprint } from "./embedding-input";
 import { executeBatch } from "./executor";
+import { mediaEmbeddingWork } from "./media-embedding-work";
+import { undoLatest } from "./undo";
 import { knnVec } from "./vec-index";
 
 function nativeAvailable(): boolean {
@@ -54,6 +58,10 @@ function write(before: Partial<NewSave>, patch: Partial<NewSave>) {
       meta: { actor: "user", actorReason: "test:vectors" },
     },
   ]);
+}
+
+function readMediaWork(input: MediaEmbeddingWork) {
+  return mediaEmbeddingWork(input, false);
 }
 
 describe.skipIf(!nativeAvailable())("vector index and Save edits", () => {
@@ -129,5 +137,120 @@ describe.skipIf(!nativeAvailable())("vector index and Save edits", () => {
       embeddingModel: textEmbeddingVersion(),
       embeddingInput: null,
     });
+  });
+
+  it("lists media work, applies normalized vectors, and restores the index on Undo", async () => {
+    const fixtures = [
+      {
+        id: "work-a-text",
+        mediaType: "document",
+        path: "notes.pdf",
+        mimeType: "application/pdf",
+      },
+      {
+        id: "work-b-image",
+        mediaType: "image",
+        path: "photo.jpg",
+        mimeType: "image/jpeg",
+      },
+      {
+        id: "work-c-audio",
+        mediaType: "audio",
+        path: "track.wav",
+        mimeType: "audio/wav",
+      },
+      {
+        id: "work-d-trash",
+        mediaType: "video",
+        path: "clip.mp4",
+        mimeType: "video/mp4",
+      },
+    ] as const;
+    await executeBatch(
+      fixtures.map(({ id, mediaType, path, mimeType }) => ({
+        kind: "create",
+        model: "save",
+        id,
+        data: {
+          id,
+          source: "local",
+          sourceId: id,
+          url: "",
+          status: "complete",
+          mediaType,
+          files: [{ kind: "media", path, mimeType, size: 1, sha256: "digest" }],
+        },
+      })),
+    );
+    await executeBatch([{ kind: "trash", model: "save", id: "work-d-trash" }]);
+    const id = "work-b-image";
+    const model = mediaEmbeddingVersion();
+    const writeMedia = bulkQueries["saves.setMediaEmbeddings"];
+    const input = {
+      model,
+      items: [{ id, vector: unit.map((value) => value * 4) }],
+    };
+    const source = {
+      id,
+      mediaType: "image",
+      path: `items/${id}.info/photo.jpg`,
+      sha256: "digest",
+    };
+    await expect(readMediaWork({ cursor: "work-", limit: 1 })).resolves.toEqual(
+      {
+        model,
+        items: [],
+        nextCursor: "work-a-text",
+      },
+    );
+    await expect(
+      readMediaWork({ cursor: "work-a-text", limit: 1 }),
+    ).resolves.toEqual({
+      model,
+      items: [source],
+      nextCursor: id,
+    });
+    await expect(
+      writeMedia({
+        ...input,
+        items: [...input.items, { id: "work-d-trash", vector: unit }],
+      }),
+    ).rejects.toThrow("Trash");
+    await expect(
+      writeMedia({
+        ...input,
+        items: [...input.items, { id: "missing", vector: unit }],
+      }),
+    ).rejects.toThrow("no longer available");
+    const db = await getDb();
+    const row = () => db.select().from(saves).where(eq(saves.id, id)).get();
+    expect(row()?.clipEmbedding).toBeNull();
+    await expect(writeMedia(input)).resolves.toMatchObject({
+      changed: 1,
+      undoId: expect.any(String),
+    });
+    expect(row()).toMatchObject({ clipModel: model, clipEmbedding: unit });
+    expect(knnVec(db.$raw, "clip", unit, 10)).toContainEqual(
+      expect.objectContaining({ id }),
+    );
+    await expect(readMediaWork({ referenceIds: [id] })).resolves.toEqual({
+      model,
+      items: [{ ...source, vector: unit }],
+      nextCursor: null,
+    });
+    await expect(
+      readMediaWork({ cursor: "work-a-text", limit: 1 }),
+    ).resolves.toMatchObject({
+      items: [{ id: "work-c-audio", mediaType: "audio" }],
+      nextCursor: null,
+    });
+    await expect(undoLatest()).resolves.toMatchObject({ ok: true });
+    expect(row()?.clipEmbedding).toBeNull();
+    expect(knnVec(db.$raw, "clip", unit, 10)).not.toContainEqual(
+      expect.objectContaining({ id }),
+    );
+    await expect(readMediaWork({ referenceIds: [id] })).rejects.toThrow(
+      "No current media embedding",
+    );
   });
 });

@@ -22,6 +22,10 @@ const descriptions = new Map<string, string>(
       "Edit rating, favorite or tags, move Saves through the Inbox (add, mark processed, snooze until a time, or remove), trash, restore, or permanently delete explicitly selected Saves. Pass exact IDs and an operation. Purge is permanent; trash is recoverable.",
     "saves.setDerived":
       "Set captions, text in images, or transcripts on selected Saves. Pond keeps agent-provided text when local models run.",
+    "saves.setMediaEmbeddings":
+      "Set media embeddings made by the current Pond model on selected Saves.",
+    "saves.mediaEmbeddingWork":
+      "List Saves that need media embeddings and their Library-relative source files. Follow nextCursor even if a page has no items. Supply referenceIds instead to read current embeddings for a comparison.",
     "saves.createManual":
       "Create a Save from a title, URL, note, tags, and optional local files.",
     "saves.createBlankDocument":

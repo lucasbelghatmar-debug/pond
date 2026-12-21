@@ -5,12 +5,21 @@ import {
   requiresGeneratedImagePreview,
   typeLabelForPath,
 } from "@shared/file-format";
-import { isVideoFile } from "@shared/media-index";
-import { posterIsCrossFile } from "@shared/poster-policy";
+import {
+  isAuxiliaryFile,
+  pickTweetScreenshot,
+  selectMediaUnits,
+  selectOriginalMediaUnits,
+  selectPrimaryFile,
+  selectPrimaryUnit,
+} from "@shared/media-selection";
+import type {
+  MediaSelectionOptions,
+  MediaSelectionUnit,
+} from "@shared/media-selection";
+export { deriveTypeKind, isImageFile } from "@shared/media-selection";
 import {
   ARTICLE_KIND,
-  isAuxiliaryKind,
-  isOriginalImageKind,
   isPostRenderKind,
   isTextCardThumbnailPath,
   isThumbnailKind,
@@ -23,7 +32,7 @@ import {
   RENDER_TEXT_COVER_VERSION,
   textCoverVersionFromRawJson,
 } from "@shared/text-card";
-import { hasArchive, isArchiveFile } from "@/features/saves/lib/media/archive";
+import { hasArchive } from "@/features/saves/lib/media/archive";
 import { richFilePreviewKind } from "@/features/saves/lib/media/rich-file-preview";
 import {
   buildPondUrl,
@@ -39,9 +48,6 @@ import type { Save, SaveFile } from "@/features/saves/types";
 import { resolveCurrentTheme } from "@/shared/hooks/use-resolved-theme";
 import type { ResolvedTheme } from "@/shared/hooks/use-resolved-theme";
 import { getPrefsSnapshot } from "@/shared/state/prefs";
-
-const TWEET_SCREENSHOT_LIGHT_KIND = "tweet_screenshot_light";
-const TWEET_SCREENSHOT_DARK_KIND = "tweet_screenshot_dark";
 
 export interface MediaUnit {
   key: string;
@@ -59,124 +65,53 @@ export interface MediaPickOptions {
   tweetCover?: TweetCover;
 }
 
-function isRenderableVideoFile(file: SaveFile): boolean {
-  return (
-    isVideoFile(file) &&
-    classifyLibraryFile(file.path, file.mimeType).previewKind === "video"
-  );
-}
-
 function resolveCurrentTweetCover(): TweetCover {
   return getPrefsSnapshot()?.preferences?.tweetCover ?? "media";
+}
+
+export function mediaSelectionOptions(
+  opts: MediaPickOptions = {},
+): MediaSelectionOptions {
+  return {
+    theme: opts.theme ?? resolveCurrentTheme(),
+    tweetCover: opts.tweetCover ?? resolveCurrentTweetCover(),
+  };
 }
 
 export function buildMediaUnits(
   save: Save,
   opts: MediaPickOptions = {},
 ): Array<MediaUnit> {
-  const units = buildOriginalMediaUnits(save);
-  if (units.length > 0) return units;
-
-  const screenshot = pickTweetScreenshot(save, opts.theme);
-  return screenshot
-    ? [
-        {
-          key: screenshot.path,
-          url: buildPondUrl(save.id, screenshot),
-          isVideo: false,
-        },
-      ]
-    : [];
+  return selectMediaUnits(save, mediaSelectionOptions(opts)).map((unit) =>
+    toMediaUnit(save.id, unit),
+  );
 }
 
-/** The Save's own photos and videos, without the rendered post card that stands in for text-only posts. */
+function toMediaUnit(id: string, unit: MediaSelectionUnit): MediaUnit {
+  const { file, poster, ...flags } = unit;
+  return {
+    ...flags,
+    key: file.path,
+    url: buildPondUrl(id, file),
+    ...(poster && {
+      posterUrl: buildPondUrl(id, poster),
+      posterKey: poster.path,
+    }),
+  };
+}
+
 export function buildOriginalMediaUnits(save: Save): Array<MediaUnit> {
-  const allFiles = save.files ?? [];
-  const posters = allFiles.filter((f) => f.kind === "poster");
-  const files = allFiles.filter(
-    (f) =>
-      !isAuxiliaryKind(f.kind) &&
-      !isArchiveFile(f) &&
-      !isPostRenderKind(f.kind),
+  return selectOriginalMediaUnits(save).map((unit) =>
+    toMediaUnit(save.id, unit),
   );
-
-  const videos = files.filter(isRenderableVideoFile);
-  const images = files.filter(isImageFile);
-
-  /** A harvested post ships a cover image beside a lone video; every file in a local Save is one the user chose. */
-  const imageIsCover =
-    images.length === 0 || (images.length === 1 && save.source !== "local");
-  if (videos.length === 1 && imageIsCover) {
-    const video = videos[0];
-    if (!video) return [];
-    const poster = posters[0] ?? images[0];
-    const unit: MediaUnit = {
-      key: video.path,
-      url: buildPondUrl(save.id, video),
-      isVideo: true,
-    };
-    if (poster) {
-      unit.posterUrl = buildPondUrl(save.id, poster);
-      unit.posterKey = poster.path;
-      if (posterIsCrossFile(poster, save.source)) {
-        unit.posterIsCrossFile = true;
-      }
-    }
-    return [unit];
-  }
-
-  const units: Array<MediaUnit> = [];
-  let videoSeen = 0;
-  for (const f of files) {
-    if (isRenderableVideoFile(f)) {
-      const poster = posters[videoSeen] ?? posters[0];
-      const unit: MediaUnit = {
-        key: f.path,
-        url: buildPondUrl(save.id, f),
-        isVideo: true,
-      };
-      if (poster) {
-        unit.posterUrl = buildPondUrl(save.id, poster);
-        unit.posterKey = poster.path;
-        if (posterIsCrossFile(poster, save.source)) {
-          unit.posterIsCrossFile = true;
-        }
-      }
-      units.push(unit);
-      videoSeen++;
-    } else if (isImageFile(f)) {
-      const unit: MediaUnit = {
-        key: f.path,
-        url: buildPondUrl(save.id, f),
-        isVideo: false,
-      };
-      if (requiresGeneratedImagePreview(f.path)) {
-        unit.requiresGeneratedPreview = true;
-      }
-      units.push(unit);
-    }
-  }
-  return units;
 }
 
 export function pickPrimaryUnit(
   save: Save,
   opts: MediaPickOptions = {},
 ): MediaUnit | null {
-  const mode = opts.tweetCover ?? resolveCurrentTweetCover();
-  const screenshot = pickTweetScreenshot(save, opts.theme);
-  if (screenshot && mode === "screenshot") {
-    return {
-      key: screenshot.path,
-      url: buildPondUrl(save.id, screenshot),
-      isVideo: false,
-    };
-  }
-
-  const units = buildMediaUnits(save, opts);
-  const video = units.find((u) => u.isVideo);
-  if (video) return video;
-  return units[0] ?? null;
+  const unit = selectPrimaryUnit(save, mediaSelectionOptions(opts));
+  return unit ? toMediaUnit(save.id, unit) : null;
 }
 
 export function pickCardUnit(
@@ -185,7 +120,10 @@ export function pickCardUnit(
 ): MediaUnit | null {
   const mode = opts.tweetCover ?? resolveCurrentTweetCover();
   if (mode === "screenshot") {
-    const screenshot = pickTweetScreenshot(save, opts.theme);
+    const screenshot = pickTweetScreenshot(
+      save,
+      opts.theme ?? resolveCurrentTheme(),
+    );
     if (screenshot) {
       return {
         key: screenshot.path,
@@ -279,20 +217,7 @@ export function pickPrimaryFile(
   save: Save,
   opts: MediaPickOptions = {},
 ): SaveFile | null {
-  const unit = pickPrimaryUnit(save, opts);
-  if (unit) {
-    const file = (save.files ?? []).find((f) => f.path === unit.key);
-    if (file) return file;
-  }
-  return (save.files ?? []).find((file) => !isAuxiliaryFile(file)) ?? null;
-}
-
-function isAuxiliaryFile(file: SaveFile): boolean {
-  return (
-    isAuxiliaryKind(file.kind) ||
-    isArchiveFile(file) ||
-    isPostRenderKind(file.kind)
-  );
+  return selectPrimaryFile(save, mediaSelectionOptions(opts));
 }
 
 function pickThumbnailFile(
@@ -317,29 +242,6 @@ function pickThumbnailFile(
   );
 }
 
-function pickTweetScreenshot(
-  save: Save,
-  theme: ResolvedTheme | undefined,
-): SaveFile | null {
-  if (!rendersPostCard(save.source)) return null;
-  if (save.rawJson?.capture?.extras?.profile) return null;
-  const files = save.files ?? [];
-  const resolved = theme ?? resolveCurrentTheme();
-  const preferredKind =
-    resolved === "light"
-      ? TWEET_SCREENSHOT_LIGHT_KIND
-      : TWEET_SCREENSHOT_DARK_KIND;
-  const otherKind =
-    resolved === "light"
-      ? TWEET_SCREENSHOT_DARK_KIND
-      : TWEET_SCREENSHOT_LIGHT_KIND;
-  return (
-    files.find((f) => f.kind === preferredKind) ??
-    files.find((f) => f.kind === otherKind) ??
-    null
-  );
-}
-
 export function needsTextCover(save: Save): boolean {
   if (rendersPostCard(save.source)) return false;
   if (hasArchive(save)) return false;
@@ -350,49 +252,6 @@ export function needsTextCover(save: Save): boolean {
   );
   if (!hasThumb) return true;
   return textCoverVersionFromRawJson(save.rawJson) < RENDER_TEXT_COVER_VERSION;
-}
-
-export function isImageFile(file: SaveFile): boolean {
-  if (isOriginalImageKind(file.kind)) return true;
-  const previewKind = classifyLibraryFile(file.path, file.mimeType).previewKind;
-  return previewKind === "direct-image" || previewKind === "native-image";
-}
-
-type TypeKind =
-  | "image"
-  | "video"
-  | "audio"
-  | "font"
-  | "link"
-  | "text"
-  | "doc"
-  | "other";
-
-export function deriveTypeKind(file: SaveFile | null, save: Save): TypeKind {
-  if (save.source === "web") return "link";
-
-  if (file) {
-    const format = classifyLibraryFile(file.path, file.mimeType);
-    if (format.mediaType === "image") return "image";
-    if (format.mediaType === "video") return "video";
-    if (format.mediaType === "audio") return "audio";
-    if (format.mediaType === "font") return "font";
-    if (format.mediaType === "document") return "doc";
-    if (format.mediaType === "text") return "text";
-    if (isOriginalImageKind(file.kind)) return "image";
-  }
-
-  const media = save.mediaType?.toLowerCase();
-  if (media === "text") return "text";
-  if (media === "image") return "image";
-  if (media === "video") return "video";
-  if (media === "audio") return "audio";
-  if (media === "document") return "doc";
-  if (media === "font") return "font";
-  if (media === "file") return "other";
-  if (media === "link") return "link";
-
-  return save.url ? "link" : "other";
 }
 
 export function deriveTypeLabel(

@@ -69,6 +69,10 @@ import type {
 import type { LogoCrop, LogoSource } from "./logo-crop";
 import type { McpHostId, McpInstallHost } from "./mcp-hosts";
 import type {
+  MediaEmbeddingQueryInputs,
+  MediaEmbeddingQueryResults,
+} from "./media-embedding-contracts";
+import type {
   MediaProcessingQueryInputs,
   MediaProcessingQueryResults,
 } from "./media-processing-contracts";
@@ -187,6 +191,7 @@ export interface QueryInputs
     SafariExtensionQueryInputs,
     TransferQueryInputs,
     BulkQueryInputs,
+    MediaEmbeddingQueryInputs,
     FolderQueryInputs,
     InspectQueryInputs,
     CanvasQueryInputs,
@@ -468,6 +473,7 @@ export interface QueryResults
     SafariExtensionQueryResults,
     TransferQueryResults,
     BulkQueryResults,
+    MediaEmbeddingQueryResults,
     SystemQueryResults,
     MediaProcessingQueryResults,
     FolderQueryResults,

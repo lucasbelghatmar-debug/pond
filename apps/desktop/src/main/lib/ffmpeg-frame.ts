@@ -3,6 +3,11 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import log from "electron-log/main.js";
+import {
+  embeddingFrameArgs,
+  embeddingFrameTimestamps,
+  MAX_EMBEDDING_VIDEO_DURATION_SECONDS,
+} from "../../shared/media-embedding-preparation";
 import { binariesAvailable } from "../core/refresh/binaries";
 import type { FrameFailureMemo } from "./frame-failure-memo";
 import { killProcessTree } from "./process-tree";
@@ -44,20 +49,7 @@ export function sampleFrameTimestamps(
   );
 }
 
-export function embeddingFrameTimestamps(
-  durationSec: number,
-  maxFrames = 32,
-): Array<number> {
-  if (!Number.isFinite(durationSec) || durationSec <= 0) {
-    return [];
-  }
-  const cappedDuration = Math.min(durationSec, 32);
-  const count = Math.min(
-    Math.max(1, Math.floor(maxFrames)),
-    Math.max(1, Math.ceil(cappedDuration)),
-  );
-  return Array.from({ length: count }, (_, index) => index);
-}
+export { embeddingFrameTimestamps } from "../../shared/media-embedding-preparation";
 
 export async function extractFirstFrame(
   videoPath: string,
@@ -107,7 +99,9 @@ export async function extractSampledFrames(
       : sampleFrameTimestamps(durationSec, maxFrames);
   if (timestamps.length === 0) return null;
   const sampledDurationSec =
-    strategy === "embedding" ? Math.min(durationSec, 32) : durationSec;
+    strategy === "embedding"
+      ? Math.min(durationSec, MAX_EMBEDDING_VIDEO_DURATION_SECONDS)
+      : durationSec;
 
   let outputDir: string | null = null;
   let cleanupCalled = false;
@@ -151,23 +145,11 @@ export async function extractSampledFrames(
     ]);
     const samplingArgs =
       strategy === "embedding"
-        ? [
-            "-threads",
-            "2",
-            "-i",
+        ? embeddingFrameArgs(
             videoPath,
-            "-vf",
-            "fps=1:start_time=0:round=up:eof_action=pass,scale=384:384:force_original_aspect_ratio=increase,crop=384:384",
-            "-vsync",
-            "vfr",
-            "-frames:v",
-            String(timestamps.length),
-            "-q:v",
-            "4",
-            "-start_number",
-            "0",
+            timestamps.length,
             join(outputDir, "frame-%d.jpg"),
-          ]
+          )
         : [...inputArgs, ...outputArgs];
     const { code, stderr } = await runWithTimeout(
       ffmpeg,

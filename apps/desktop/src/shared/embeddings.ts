@@ -146,3 +146,19 @@ export function normalizedEmbeddingVector(
   const divisor = Math.sqrt(magnitude);
   return values.map((value) => value / divisor);
 }
+
+export function normalizedMediaVector(vector: Float32Array): Float32Array {
+  return Float32Array.from(normalizedEmbeddingVector(vector));
+}
+
+export function combinedMediaVector(
+  frames: Float32Array,
+  audio: Float32Array,
+): Float32Array {
+  if (frames.length !== audio.length) {
+    throw new Error("media embeddings must have matching dimensions");
+  }
+  return normalizedMediaVector(
+    Float32Array.from(frames, (value, index) => value + (audio[index] ?? 0)),
+  );
+}

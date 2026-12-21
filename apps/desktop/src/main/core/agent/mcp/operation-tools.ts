@@ -249,7 +249,12 @@ export function registerOperationTools(
           next: { tool: "run_operation", arguments: request },
         });
       }
-      return replyResult(await runtime.run(request), "read");
+      const reply = await runtime.run(request);
+      if (operation === "saves.mediaEmbeddingWork" && !("error" in reply)) {
+        /** Pages are bounded and callers need every coordinate. */
+        return structuredResult({ outcome: "read", result: reply.data });
+      }
+      return replyResult(reply, "read");
     },
   );
   server.registerTool(

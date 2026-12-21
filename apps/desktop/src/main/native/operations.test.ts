@@ -3,6 +3,10 @@ import type { JsonObject } from "@pond/schema/json";
 import { afterEach, expect, it } from "vitest";
 import { z } from "zod";
 import {
+  embeddingDimensions,
+  mediaEmbeddingVersion,
+} from "../../shared/embeddings";
+import {
   previewOperation,
   runOperation,
 } from "../core/agent/operation-gateway";
@@ -166,6 +170,49 @@ const badEdits: Array<[string, JsonObject]> = [
     { ids: ["a"], operation: { kind: "tags", tags: ["Work"], dry_run: true } },
   ],
 ];
+
+it("validates media embeddings and previews the submitted count", async () => {
+  const { ports, changes, agent } = fixture();
+  const model = mediaEmbeddingVersion();
+  const vector = Array.from({ length: embeddingDimensions() }, (_, index) =>
+    index === 0 ? 1 : 0,
+  );
+  const request = {
+    operation: "saves.setMediaEmbeddings",
+    arguments: { model, items: [{ id: "a", vector }] },
+  };
+  for (const invalid of [
+    { ...request.arguments, model: "old-model" },
+    { ...request.arguments, items: [{ id: "a", vector: [1, 2] }] },
+    { ...request.arguments, items: [{ id: "a", vector: vector.map(() => 0) }] },
+    {
+      ...request.arguments,
+      items: [
+        { id: "a", vector },
+        { id: "a", vector },
+      ],
+    },
+  ]) {
+    await expect(
+      ports.preview({ ...request, arguments: invalid }),
+    ).rejects.toMatchObject({ code: "invalid_request" });
+  }
+  const preview = z
+    .object({ token: z.string(), count: z.number() })
+    .parse(await ports.preview(request));
+  expect(preview.count).toBe(1);
+  expect(changes).toEqual([]);
+  agent.mcpEdit = false;
+  await expect(
+    ports.run({ ...request, token: preview.token }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(
+    ports.run({
+      operation: "saves.mediaEmbeddingWork",
+      arguments: { referenceIds: ["a"] },
+    }),
+  ).resolves.toBe("saves.mediaEmbeddingWork");
+});
 
 it("previews the submitted Saves and requires Edit Library for derived text", async () => {
   const { agent, changes, ports } = fixture();
